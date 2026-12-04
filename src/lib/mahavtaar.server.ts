@@ -363,7 +363,7 @@ export async function sheetsAppendStrict(range: string, values: (string | number
     },
   );
   const result = await ok(res, "Strict Sheets append");
-  invalidateSheetsCache();
+  invalidateSheetsCache(range);
   return result;
 }
 
@@ -378,7 +378,7 @@ export async function sheetsUpdateStrict(range: string, values: (string | number
     },
   );
   const result = await ok(res, "Strict Sheets update");
-  invalidateSheetsCache();
+  invalidateSheetsCache(range);
   return result;
 }
 
@@ -395,7 +395,7 @@ export async function sheetsBatchUpdateValuesStrict(
     },
   );
   const result = await ok(res, "Strict Sheets batch update");
-  invalidateSheetsCache();
+  invalidateSheetsCache(data.map((item) => item.range));
   return result;
 }
 
