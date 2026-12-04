@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- Shared filter hooks and predicates are intentionally colocated with their filter UI. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { formatAmount } from "@/lib/executives";
