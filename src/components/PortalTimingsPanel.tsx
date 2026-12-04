@@ -23,8 +23,11 @@ export function PortalTimingsPanel({ className = "" }: Props) {
   const { data, isLoading, isError } = useQuery({
     queryKey: ["bank-portal"],
     queryFn: () => load(),
-    refetchOnMount: true,
-    refetchOnWindowFocus: true,
+    // Reuse the current snapshot during quick route changes; session mutations
+    // explicitly invalidate this query after Start / End actions.
+    staleTime: 30_000,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
     refetchOnReconnect: true,
     refetchInterval: false,
     retry: false,
