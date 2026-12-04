@@ -113,12 +113,15 @@ function BankPortalPage() {
   }, []);
 
   const active = data?.activeSession;
+  const activeId = active?.id;
+  const activeLoginDate = active?.loginDate;
+  const activeLoginTime = active?.loginTime;
   useEffect(() => {
-    if (!active) {
+    if (!activeId) {
       setElapsed(0);
       return;
     }
-    const started = new Date(active.loginDate + "T" + active.loginTime + "+05:30").getTime();
+    const started = new Date(activeLoginDate + "T" + activeLoginTime + "+05:30").getTime();
     const update = () =>
       setElapsed(
         Number.isFinite(started) ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0,
@@ -126,7 +129,7 @@ function BankPortalPage() {
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [active?.id, active?.loginDate, active?.loginTime]);
+  }, [activeId, activeLoginDate, activeLoginTime]);
   useEffect(() => {
     if (data?.today && !schedule.date) setSchedule((old) => ({ ...old, date: data.today }));
   }, [data?.today, schedule.date]);
