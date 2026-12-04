@@ -230,8 +230,6 @@ function invalidateBankTabCache(tab: string) {
 }
 
 async function readTab(tab: string) {
-  if (tab === TABS.accessRequests) await ensureAccessRequestsTab();
-  if (tab === TABS.presets) await ensureSchedulePresetsTab();
   // Session state is deliberately always fresh: it controls portal exclusivity
   // and must never be served from a stale cache.
   if (tab !== TABS.sessions) {
@@ -241,6 +239,8 @@ async function readTab(tab: string) {
     if (pending) return pending;
   }
   const load = async (): Promise<string[][]> => {
+    if (tab === TABS.accessRequests) await ensureAccessRequestsTab();
+    if (tab === TABS.presets) await ensureSchedulePresetsTab();
     const id = await spreadsheetId();
   const url =
     GATEWAY +
