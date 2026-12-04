@@ -221,10 +221,27 @@ async function ensureSchedulePresetsTab() {
     );
   }
 }
+const BANK_TAB_CACHE_TTL_MS = 30_000;
+const bankTabCache = new Map<string, { at: number; rows: string[][] }>();
+const bankTabInFlight = new Map<string, Promise<string[][]>>();
+
+function invalidateBankTabCache(tab: string) {
+  bankTabCache.delete(tab);
+}
+
 async function readTab(tab: string) {
-  if (tab === TABS.accessRequests) await ensureAccessRequestsTab();
-  if (tab === TABS.presets) await ensureSchedulePresetsTab();
-  const id = await spreadsheetId();
+  // Session state is deliberately always fresh: it controls portal exclusivity
+  // and must never be served from a stale cache.
+  if (tab !== TABS.sessions) {
+    const cached = bankTabCache.get(tab);
+    if (cached && Date.now() - cached.at < BANK_TAB_CACHE_TTL_MS) return cached.rows;
+    const pending = bankTabInFlight.get(tab);
+    if (pending) return pending;
+  }
+  const load = async (): Promise<string[][]> => {
+    if (tab === TABS.accessRequests) await ensureAccessRequestsTab();
+    if (tab === TABS.presets) await ensureSchedulePresetsTab();
+    const id = await spreadsheetId();
   const url =
     GATEWAY +
     "/google_sheets/v4/spreadsheets/" +
@@ -232,11 +249,19 @@ async function readTab(tab: string) {
     "/values/" +
     encodeURIComponent(tab) +
     "!A2:Z";
-  const json = (await responseJson(
-    await fetch(url, { headers: connectorHeaders() }),
-    "Read " + tab,
-  )) as { values?: string[][] };
-  return json.values ?? [];
+    const json = (await responseJson(
+      await fetch(url, { headers: connectorHeaders() }),
+      "Read " + tab,
+    )) as { values?: string[][] };
+    return json.values ?? [];
+  };
+  if (tab === TABS.sessions) return load();
+  const request = load().then((rows) => {
+    bankTabCache.set(tab, { at: Date.now(), rows });
+    return rows;
+  }).finally(() => bankTabInFlight.delete(tab));
+  bankTabInFlight.set(tab, request);
+  return request;
 }
 async function appendTab(tab: string, values: (string | number)[][]) {
   const id = await spreadsheetId();
@@ -254,7 +279,10 @@ async function appendTab(tab: string, values: (string | number)[][]) {
       body: JSON.stringify({ values }),
     }),
     "Write " + tab,
-  );
+  ).then((result) => {
+    invalidateBankTabCache(tab);
+    return result;
+  });
 }
 async function updateTab(tab: string, row: number, range: string, values: (string | number)[][]) {
   if (row < 2) throw new Error("Header row cannot be changed.");
@@ -277,7 +305,10 @@ async function updateTab(tab: string, row: number, range: string, values: (strin
       body: JSON.stringify({ values }),
     }),
     "Update " + tab,
-  );
+  ).then((result) => {
+    invalidateBankTabCache(tab);
+    return result;
+  });
 }
 function isoNow() {
   return new Date().toISOString();

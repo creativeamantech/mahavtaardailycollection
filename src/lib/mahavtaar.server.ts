@@ -34,6 +34,8 @@ async function ok(res: Response, label: string) {
 const CACHE_TTL_MS = 60_000;
 const readCache = new Map<string, { at: number; rows: string[][] }>();
 const inFlight = new Map<string, Promise<string[][]>>();
+const cellLinksCache = new Map<string, { at: number; links: Record<number, string> }>();
+const cellLinksInFlight = new Map<string, Promise<Record<number, string>>>();
 
 export function requireGoogleSheetsWriteAccess() {
   if (!hasCredentials("GOOGLE_SHEETS_API_KEY")) {
@@ -41,8 +43,19 @@ export function requireGoogleSheetsWriteAccess() {
   }
 }
 
-export function invalidateSheetsCache() {
-  readCache.clear();
+export function invalidateSheetsCache(range?: string | string[]) {
+  if (!range) {
+    readCache.clear();
+    cellLinksCache.clear();
+    return;
+  }
+  const ranges = Array.isArray(range) ? range : [range];
+  for (const target of ranges) {
+    const tab = target.includes("!") ? target.slice(0,target.indexOf("!")).replace(/^'|'$/g,"") : "";
+    const prefix = tab ? tab + "!" : target;
+    for (const key of readCache.keys()) if (key.startsWith(prefix)) readCache.delete(key);
+    for (const key of cellLinksCache.keys()) if (key.startsWith(prefix)) cellLinksCache.delete(key);
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -227,6 +240,11 @@ async function fetchRange(range: string): Promise<string[][]> {
 
 export async function sheetsGetCellLinks(range: string): Promise<Record<number, string>> {
   if (!hasCredentials("GOOGLE_SHEETS_API_KEY")) return {};
+  const cached = cellLinksCache.get(range);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.links;
+  const pending = cellLinksInFlight.get(range);
+  if (pending) return pending;
+  const request = (async (): Promise<Record<number, string>> => {
   try {
     const url = new URL(`${GATEWAY}/google_sheets/v4/spreadsheets/${SPREADSHEET_ID}`);
     url.searchParams.set("includeGridData", "true");
@@ -273,11 +291,15 @@ export async function sheetsGetCellLinks(range: string): Promise<Record<number, 
         }
       }
     }
+    cellLinksCache.set(range, { at: Date.now(), links });
     return links;
   } catch (err) {
     console.warn("Could not read linked-name hyperlink metadata:", err);
     return {};
   }
+  })().finally(() => cellLinksInFlight.delete(range));
+  cellLinksInFlight.set(range, request);
+  return request;
 }
 
 export async function sheetsGet(range: string): Promise<string[][]> {
@@ -341,7 +363,7 @@ export async function sheetsAppendStrict(range: string, values: (string | number
     },
   );
   const result = await ok(res, "Strict Sheets append");
-  invalidateSheetsCache();
+  invalidateSheetsCache(range);
   return result;
 }
 
@@ -356,7 +378,7 @@ export async function sheetsUpdateStrict(range: string, values: (string | number
     },
   );
   const result = await ok(res, "Strict Sheets update");
-  invalidateSheetsCache();
+  invalidateSheetsCache(range);
   return result;
 }
 
@@ -373,7 +395,7 @@ export async function sheetsBatchUpdateValuesStrict(
     },
   );
   const result = await ok(res, "Strict Sheets batch update");
-  invalidateSheetsCache();
+  invalidateSheetsCache(data.map((item) => item.range));
   return result;
 }
 

@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- Shared Drive URL helpers are intentionally exported beside the notification UI that uses them. */
 import { useAppConfig } from "@/hooks/useAppConfig";
 
 function isPriorityForExecutive(text: string, name: string) {

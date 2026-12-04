@@ -41,7 +41,7 @@ export function TeamMeter() {
 
   const selectedTotals = useMemo(
     () => data?.executiveTotals.find((item) => item.name === viewExecutive),
-    [data?.executiveTotals, target],
+    [data?.executiveTotals, viewExecutive],
   );
 
   async function vote() {

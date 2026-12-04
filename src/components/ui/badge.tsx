@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- shadcn/ui primitives intentionally export their variant helpers and context hooks alongside components. */
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
