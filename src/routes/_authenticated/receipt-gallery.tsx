@@ -37,6 +37,8 @@ type GalleryReceipt = {
   markedAt: string;
 };
 
+const EMPTY_RECEIPTS: GalleryReceipt[] = [];
+
 function imagePreview(url: string) {
   const id = /(?:id=|\/d\/)([a-zA-Z0-9_-]{20,})/.exec(url)?.[1];
   return id ? `https://drive.google.com/thumbnail?id=${id}&sz=w900` : url;
@@ -59,7 +61,7 @@ function ReceiptGalleryPage() {
       return (result?.receipts ?? []) as GalleryReceipt[];
     },
   });
-  const receipts = data ?? [];
+  const receipts = data ?? EMPTY_RECEIPTS;
   const invalidCount = receipts.filter((item) => item.status === "Invalid").length;
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
