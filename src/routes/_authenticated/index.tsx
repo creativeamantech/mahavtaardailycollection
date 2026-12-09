@@ -1232,7 +1232,8 @@ type BulkPreviewRow = {
   raw: string;
   loanId: string;
   amount: number;
-  error: string;
+  loanError: string;
+  amountError: string;
 };
 
 function BulkCollectionEntry() {
@@ -1260,33 +1261,44 @@ function BulkCollectionEntry() {
   });
 
   const parsedRows = useMemo(() => {
-    return rawInput.split(/\\r?\\n/).flatMap((raw, index): BulkPreviewRow[] => {
+    return rawInput.split(/\r?\n/).flatMap((raw, index): BulkPreviewRow[] => {
       if (!raw.trim()) return [];
-      const parts = raw.includes("\\t") ? raw.split("\\t") : raw.trim().split(/\\s+/);
-      const loanId = String(parts[0] ?? "").trim().replace(/^['`\\u2018\\u2019]+/, "");
-      const amountText = String(parts[1] ?? "").replace(/[₹,\\s]/g, "");
+      const parts = raw.includes("\t") ? raw.split("\t") : raw.trim().split(/\s+/);
+      const loanId = String(parts[0] ?? "").trim().replace(/^['\u0060\u2018\u2019]+/, "");
+      const amountText = String(parts[1] ?? "").replace(/[₹,\s]/g, "");
       const amount = Number(amountText);
-      let error = "";
-      if (parts.length !== 2) error = "Enter exactly two columns: Loan Number and Amount";
-      else if (!loanId) error = "Loan Number is required";
-      else if (loanId.length > 60) error = "Loan Number is too long (maximum 60 characters)";
-      else if (!amountText || !Number.isFinite(amount) || amount <= 0 || amount > 100000000)
-        error = "Amount must be greater than ₹0 and at most ₹10 crore";
-      return [{ lineNumber: index + 1, raw, loanId, amount, error }];
+      let loanError = "";
+      let amountError = "";
+
+      if (parts.length !== 2) {
+        if (!loanId) loanError = "Loan Number is required";
+        else loanError = "Expected exactly two columns";
+        amountError = "Expected a valid Amount column";
+      } else {
+        if (!loanId) loanError = "Loan Number is required";
+        else if (loanId.length > 60) loanError = "Maximum 60 characters";
+        if (!amountText || !Number.isFinite(amount) || amount <= 0 || amount > 100000000) {
+          amountError = "Amount must be greater than ₹0 and at most ₹10 crore";
+        }
+      }
+
+      return [{ lineNumber: index + 1, raw, loanId, amount, loanError, amountError }];
     });
   }, [rawInput]);
 
   const duplicateKeys = useMemo(() => {
-    const seen = new Set<string>();
+    const counts = new Map<string, number>();
     const duplicates = new Set<string>();
     for (const row of parsedRows) {
-      if (row.error) continue;
+      if (row.loanError || row.amountError) continue;
       const key = row.loanId.trim().toUpperCase() + "|" + row.amount;
-      if (seen.has(key)) duplicates.add(key);
-      seen.add(key);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const [key, count] of counts) {
+      if (count > 1) duplicates.add(key);
     }
     for (const row of parsedRows) {
-      if (row.error) continue;
+      if (row.loanError || row.amountError) continue;
       const key = row.loanId.trim().toUpperCase() + "|" + row.amount;
       const existsToday = (existing as { loanId?: string; amount?: number; date?: string }[]).some(
         (entry) =>
@@ -1299,9 +1311,9 @@ function BulkCollectionEntry() {
     return duplicates;
   }, [parsedRows, existing]);
 
-  const invalidCount = parsedRows.filter((row) => row.error).length;
-  const duplicateCount = parsedRows.filter(
-    (row) => duplicateKeys.has(row.loanId.trim().toUpperCase() + "|" + row.amount),
+  const invalidCount = parsedRows.filter((row) => row.loanError || row.amountError).length;
+  const duplicateCount = parsedRows.filter((row) =>
+    duplicateKeys.has(row.loanId.trim().toUpperCase() + "|" + row.amount),
   ).length;
   const validCount = parsedRows.length - invalidCount;
 
@@ -1340,15 +1352,17 @@ function BulkCollectionEntry() {
           completed++;
           setSavedCount(completed);
         } catch (error) {
-          const remaining = rawInput.split(/\\r?\\n/).slice(row.lineNumber - 1).join("\\n");
+          const remaining = rawInput.split(/\r?\n/).slice(row.lineNumber - 1).join("\n");
           setRawInput(remaining);
           setConfirmDuplicates(false);
           throw new Error(
-            `Saved ${completed} of ${parsedRows.length} payments. The remaining rows were kept in the box. ${error instanceof Error ? error.message : "Save failed."}`,
+            "Saved " + completed + " of " + parsedRows.length +
+            " payments. Remaining rows were kept in the box. " +
+            (error instanceof Error ? error.message : "Save failed."),
           );
         }
       }
-      toast.success(`${completed} payment entries saved successfully`);
+      toast.success(completed + " payment entries saved successfully");
       setRawInput("");
       setConfirmDuplicates(false);
       await qc.invalidateQueries({ queryKey: ["collections"] });
@@ -1396,35 +1410,55 @@ function BulkCollectionEntry() {
         </p>
       </div>
       {parsedRows.length > 0 && (
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-lg border p-3"><p className="text-xl font-bold">{parsedRows.length}</p><p className="text-xs text-muted-foreground">Rows</p></div>
-          <div className="rounded-lg border p-3"><p className="text-xl font-bold text-emerald-700">{validCount}</p><p className="text-xs text-muted-foreground">Valid</p></div>
-          <div className="rounded-lg border p-3"><p className="text-xl font-bold text-destructive">{invalidCount}</p><p className="text-xs text-muted-foreground">Invalid</p></div>
-        </div>
-      )}
-      {parsedRows.length > 0 && (
-        <div className="max-h-72 overflow-auto rounded-lg border">
-          <table className="w-full text-left text-sm">
-            <thead className="sticky top-0 bg-muted">
-              <tr><th className="p-2">#</th><th className="p-2">Loan Number</th><th className="p-2 text-right">Amount</th><th className="p-2">Status</th></tr>
-            </thead>
-            <tbody>
-              {parsedRows.map((row) => {
-                const duplicate = duplicateKeys.has(row.loanId.trim().toUpperCase() + "|" + row.amount);
-                return (
-                  <tr key={row.lineNumber} className="border-t">
-                    <td className="p-2 text-muted-foreground">{row.lineNumber}</td>
-                    <td className="p-2 font-mono">{row.loanId || "—"}</td>
-                    <td className="p-2 text-right tabular-nums">{row.error ? "—" : formatAmount(row.amount)}</td>
-                    <td className="p-2">
-                      {row.error ? <span className="text-destructive">{row.error}</span> : duplicate ? <span className="text-amber-700">Possible duplicate</span> : <span className="text-emerald-700">Ready</span>}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-lg border p-3"><p className="text-xl font-bold">{parsedRows.length}</p><p className="text-xs text-muted-foreground">Rows</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xl font-bold text-emerald-700">{validCount}</p><p className="text-xs text-muted-foreground">Valid</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xl font-bold text-destructive">{invalidCount}</p><p className="text-xs text-muted-foreground">Invalid</p></div>
+          </div>
+          <div className="max-h-80 overflow-auto rounded-lg border">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 bg-muted">
+                <tr>
+                  <th className="p-2">#</th>
+                  <th className="p-2">Loan Number</th>
+                  <th className="p-2 text-right">Amount</th>
+                  <th className="p-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {parsedRows.map((row) => {
+                  const key = row.loanId.trim().toUpperCase() + "|" + row.amount;
+                  const duplicate = !row.loanError && !row.amountError && duplicateKeys.has(key);
+                  return (
+                    <tr key={row.lineNumber} className={duplicate ? "border-t bg-amber-50" : "border-t"}>
+                      <td className="p-2 align-top text-muted-foreground">{row.lineNumber}</td>
+                      <td className="min-w-36 p-2 align-top">
+                        <div className={row.loanError ? "rounded-md border border-red-500 bg-red-50 p-2 text-red-900" : "rounded-md border border-transparent p-2 font-mono"}>
+                          {row.loanId || "—"}
+                        </div>
+                        {row.loanError && <p className="mt-1 px-2 text-xs font-medium text-red-700">{row.loanError}</p>}
+                      </td>
+                      <td className="min-w-28 p-2 text-right align-top tabular-nums">
+                        <div className={row.amountError ? "rounded-md border border-red-500 bg-red-50 p-2 text-red-900" : "rounded-md border border-transparent p-2"}>
+                          {row.amountError ? (String(row.raw.split(/\t|\s+/)[1] ?? "").trim() || "—") : formatAmount(row.amount)}
+                        </div>
+                        {row.amountError && <p className="mt-1 px-1 text-left text-xs font-medium text-red-700">{row.amountError}</p>}
+                      </td>
+                      <td className="p-2 align-top">
+                        {row.loanError || row.amountError
+                          ? <span className="font-medium text-red-700">Invalid field</span>
+                          : duplicate
+                            ? <span className="font-medium text-amber-800">Possible duplicate</span>
+                            : <span className="font-medium text-emerald-700">Ready</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
       {duplicateCount > 0 && (
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
@@ -1437,12 +1471,15 @@ function BulkCollectionEntry() {
       {saving && <p className="text-sm font-medium text-primary">Saving {savedCount} of {parsedRows.length} entries…</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => { setRawInput(""); setConfirmDuplicates(false); }} disabled={saving || !rawInput}>Clear</Button>
-        <Button type="button" onClick={submitBulk} disabled={saving || collectionsLoading || parsedRows.length === 0 || invalidCount > 0 || (duplicateCount > 0 && !confirmDuplicates)}>
-          {saving ? "Saving..." : `Save ${parsedRows.length} Payments`}
+      </div>
+      <div className="border-t pt-4">
+        <Button type="button" className="w-full sm:w-auto" onClick={submitBulk} disabled={saving || collectionsLoading || parsedRows.length === 0 || invalidCount > 0 || (duplicateCount > 0 && !confirmDuplicates)}>
+          {saving ? "Saving..." : "Confirm & Save " + parsedRows.length + " Payments"}
         </Button>
+        {invalidCount > 0 && <p className="mt-2 text-xs font-medium text-red-700">Fix the highlighted fields before confirming. Valid rows are not marked invalid.</p>}
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
-        Each row is saved as a separate Normal payment. Multiple payments for the same loan on the same day are allowed. Invalid rows stop the batch; possible identical payments require your confirmation. If a save fails part-way through, already-saved rows are removed from the paste box so they are not submitted again.
+        Each row is saved as a separate Normal payment. Multiple payments for the same loan on the same day are allowed. Only identical Loan Number + Amount rows are flagged for confirmation. If a save fails part-way through, already-saved rows are removed from the paste box so they are not submitted again.
       </p>
     </section>
   );
