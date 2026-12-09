@@ -25,6 +25,7 @@ import {
 } from "@/lib/mahavtaar.functions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { getExcludedLoanNumbers } from "@/lib/excluded-loans.functions";
@@ -456,7 +457,7 @@ function EntryPage() {
       </div>
 
       <Tabs defaultValue="collection" className="w-full">
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-[0_4px_16px_rgba(40,20,94,0.038)] sm:grid-cols-4 sm:gap-2">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-[0_4px_16px_rgba(40,20,94,0.038)] sm:grid-cols-5 sm:gap-2">
           <TabsTrigger
             value="collection"
             className="min-h-11 w-full justify-center rounded-xl px-3 py-2 text-sm font-semibold leading-5 data-[state=active]:border data-[state=active]:border-[#edd068] data-[state=active]:bg-[#fef8e2] data-[state=active]:text-[#28145e] data-[state=active]:shadow-xs"
@@ -480,6 +481,12 @@ function EntryPage() {
             className="min-h-11 w-full justify-center rounded-xl px-3 py-2 text-sm font-semibold leading-5 data-[state=active]:border data-[state=active]:border-[#edd068] data-[state=active]:bg-[#fef8e2] data-[state=active]:text-[#28145e] data-[state=active]:shadow-xs"
           >
             Sensitive Cases
+          </TabsTrigger>
+          <TabsTrigger
+            value="bulk"
+            className="min-h-11 w-full justify-center rounded-xl px-3 py-2 text-sm font-semibold leading-5 data-[state=active]:border data-[state=active]:border-[#edd068] data-[state=active]:bg-[#fef8e2] data-[state=active]:text-[#28145e] data-[state=active]:shadow-xs"
+          >
+            Bulk Entry
           </TabsTrigger>
         </TabsList>
         <TabsContent value="collection">
@@ -1057,6 +1064,9 @@ function EntryPage() {
         <TabsContent value="ptps">
           <PTPsPanel />
         </TabsContent>
+        <TabsContent value="bulk">
+          <BulkCollectionEntry />
+        </TabsContent>
         <TabsContent value="sensitive">
           <SensitiveCasesPanel />
         </TabsContent>
@@ -1213,6 +1223,228 @@ function EntryPage() {
         </div>
       )}
     </main>
+  );
+}
+
+
+type BulkPreviewRow = {
+  lineNumber: number;
+  raw: string;
+  loanId: string;
+  amount: number;
+  error: string;
+};
+
+function BulkCollectionEntry() {
+  const [rawInput, setRawInput] = useState("");
+  const [confirmDuplicates, setConfirmDuplicates] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedCount, setSavedCount] = useState(0);
+  const loadSession = useServerFn(getCurrentSession);
+  const save = useServerFn(saveCollection);
+  const fetchCollections = useServerFn(getCollections);
+  const qc = useQueryClient();
+  const { data: session, isLoading: sessionLoading } = useQuery({
+    queryKey: ["auth-session"],
+    queryFn: () => loadSession(),
+    staleTime: 30_000,
+  });
+  const { data: existing = [], isLoading: collectionsLoading } = useQuery({
+    queryKey: ["collections"],
+    queryFn: async () => {
+      const rows = await fetchCollections();
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const parsedRows = useMemo(() => {
+    return rawInput.split(/\\r?\\n/).flatMap((raw, index): BulkPreviewRow[] => {
+      if (!raw.trim()) return [];
+      const parts = raw.includes("\\t") ? raw.split("\\t") : raw.trim().split(/\\s+/);
+      const loanId = String(parts[0] ?? "").trim().replace(/^['`\\u2018\\u2019]+/, "");
+      const amountText = String(parts[1] ?? "").replace(/[₹,\\s]/g, "");
+      const amount = Number(amountText);
+      let error = "";
+      if (parts.length !== 2) error = "Enter exactly two columns: Loan Number and Amount";
+      else if (!loanId) error = "Loan Number is required";
+      else if (loanId.length > 60) error = "Loan Number is too long (maximum 60 characters)";
+      else if (!amountText || !Number.isFinite(amount) || amount <= 0 || amount > 100000000)
+        error = "Amount must be greater than ₹0 and at most ₹10 crore";
+      return [{ lineNumber: index + 1, raw, loanId, amount, error }];
+    });
+  }, [rawInput]);
+
+  const duplicateKeys = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const row of parsedRows) {
+      if (row.error) continue;
+      const key = row.loanId.trim().toUpperCase() + "|" + row.amount;
+      if (seen.has(key)) duplicates.add(key);
+      seen.add(key);
+    }
+    for (const row of parsedRows) {
+      if (row.error) continue;
+      const key = row.loanId.trim().toUpperCase() + "|" + row.amount;
+      const existsToday = (existing as { loanId?: string; amount?: number; date?: string }[]).some(
+        (entry) =>
+          String(entry.loanId ?? "").trim().toUpperCase() === row.loanId.trim().toUpperCase() &&
+          Number(entry.amount) === row.amount &&
+          String(entry.date ?? "").slice(0, 10) === todayISO(),
+      );
+      if (existsToday) duplicates.add(key);
+    }
+    return duplicates;
+  }, [parsedRows, existing]);
+
+  const invalidCount = parsedRows.filter((row) => row.error).length;
+  const duplicateCount = parsedRows.filter(
+    (row) => duplicateKeys.has(row.loanId.trim().toUpperCase() + "|" + row.amount),
+  ).length;
+  const validCount = parsedRows.length - invalidCount;
+
+  async function submitBulk() {
+    if (
+      session?.role !== "Executive" ||
+      parsedRows.length === 0 ||
+      invalidCount > 0 ||
+      (duplicateCount > 0 && !confirmDuplicates) ||
+      saving
+    ) return;
+
+    setSaving(true);
+    setSavedCount(0);
+    let completed = 0;
+    try {
+      for (let i = 0; i < parsedRows.length; i++) {
+        const row = parsedRows[i]!;
+        try {
+          await save({
+            data: {
+              executive: session.name,
+              loanId: row.loanId,
+              amount: row.amount,
+              date: todayISO(),
+              time: nowTime(),
+              entryDate: todayISO(),
+              entryType: "Normal",
+              settlement: false,
+              settlementType: "No",
+              receiptLinks: [],
+              remark: "",
+              allowDuplicate: true,
+            } as never,
+          });
+          completed++;
+          setSavedCount(completed);
+        } catch (error) {
+          const remaining = rawInput.split(/\\r?\\n/).slice(row.lineNumber - 1).join("\\n");
+          setRawInput(remaining);
+          setConfirmDuplicates(false);
+          throw new Error(
+            `Saved ${completed} of ${parsedRows.length} payments. The remaining rows were kept in the box. ${error instanceof Error ? error.message : "Save failed."}`,
+          );
+        }
+      }
+      toast.success(`${completed} payment entries saved successfully`);
+      setRawInput("");
+      setConfirmDuplicates(false);
+      await qc.invalidateQueries({ queryKey: ["collections"] });
+      await qc.invalidateQueries({ queryKey: ["report-bundle"] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Bulk save failed", { duration: 10000 });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (sessionLoading) return <div className="mt-4 rounded-xl border bg-card p-6 text-sm text-muted-foreground">Loading account...</div>;
+  if (session?.role !== "Executive") {
+    return (
+      <div className="mt-4 rounded-xl border bg-card p-6 text-sm text-muted-foreground">
+        Bulk entry is currently available to Executive accounts. Admin users can continue using the regular collection entry form.
+      </div>
+    );
+  }
+
+  return (
+    <section className="mt-4 space-y-4 rounded-xl border border-border bg-card p-4 shadow-sm sm:p-6">
+      <div>
+        <h2 className="text-lg font-bold text-[#28145e]">Bulk Collection Entry</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Paste two columns copied from Excel: Loan Number and Amount. Executive and today's date are filled automatically.
+        </p>
+      </div>
+      <div className="grid gap-3 rounded-lg bg-muted/40 p-3 text-sm sm:grid-cols-2">
+        <div><span className="text-muted-foreground">Logged-in Executive</span><p className="font-semibold">{session.name}</p></div>
+        <div><span className="text-muted-foreground">Payment Date (India)</span><p className="font-semibold">{todayISO()}</p></div>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="bulk-collection-input">Paste Loan Number and Amount</Label>
+        <Textarea
+          id="bulk-collection-input"
+          value={rawInput}
+          onChange={(event) => { setRawInput(event.target.value); setConfirmDuplicates(false); }}
+          placeholder={"Loan Number    Amount\nLN100001       2500\nLN100002       1500\nLN100001       1000"}
+          className="min-h-40 font-mono text-sm"
+          disabled={saving}
+        />
+        <p className="text-xs text-muted-foreground">
+          One payment per line. Excel tab-separated paste is supported; spaces between the two columns also work. Amounts may include ₹ or commas.
+        </p>
+      </div>
+      {parsedRows.length > 0 && (
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-lg border p-3"><p className="text-xl font-bold">{parsedRows.length}</p><p className="text-xs text-muted-foreground">Rows</p></div>
+          <div className="rounded-lg border p-3"><p className="text-xl font-bold text-emerald-700">{validCount}</p><p className="text-xs text-muted-foreground">Valid</p></div>
+          <div className="rounded-lg border p-3"><p className="text-xl font-bold text-destructive">{invalidCount}</p><p className="text-xs text-muted-foreground">Invalid</p></div>
+        </div>
+      )}
+      {parsedRows.length > 0 && (
+        <div className="max-h-72 overflow-auto rounded-lg border">
+          <table className="w-full text-left text-sm">
+            <thead className="sticky top-0 bg-muted">
+              <tr><th className="p-2">#</th><th className="p-2">Loan Number</th><th className="p-2 text-right">Amount</th><th className="p-2">Status</th></tr>
+            </thead>
+            <tbody>
+              {parsedRows.map((row) => {
+                const duplicate = duplicateKeys.has(row.loanId.trim().toUpperCase() + "|" + row.amount);
+                return (
+                  <tr key={row.lineNumber} className="border-t">
+                    <td className="p-2 text-muted-foreground">{row.lineNumber}</td>
+                    <td className="p-2 font-mono">{row.loanId || "—"}</td>
+                    <td className="p-2 text-right tabular-nums">{row.error ? "—" : formatAmount(row.amount)}</td>
+                    <td className="p-2">
+                      {row.error ? <span className="text-destructive">{row.error}</span> : duplicate ? <span className="text-amber-700">Possible duplicate</span> : <span className="text-emerald-700">Ready</span>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {duplicateCount > 0 && (
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+          <Checkbox checked={confirmDuplicates} onCheckedChange={(value) => setConfirmDuplicates(value === true)} className="mt-0.5" />
+          <span>
+            {duplicateCount} row(s) have the same Loan Number and Amount in this batch or today's entries. I checked them and confirm these are legitimate separate payments.
+          </span>
+        </label>
+      )}
+      {saving && <p className="text-sm font-medium text-primary">Saving {savedCount} of {parsedRows.length} entries…</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => { setRawInput(""); setConfirmDuplicates(false); }} disabled={saving || !rawInput}>Clear</Button>
+        <Button type="button" onClick={submitBulk} disabled={saving || collectionsLoading || parsedRows.length === 0 || invalidCount > 0 || (duplicateCount > 0 && !confirmDuplicates)}>
+          {saving ? "Saving..." : `Save ${parsedRows.length} Payments`}
+        </Button>
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">
+        Each row is saved as a separate Normal payment. Multiple payments for the same loan on the same day are allowed. Invalid rows stop the batch; possible identical payments require your confirmation. If a save fails part-way through, already-saved rows are removed from the paste box so they are not submitted again.
+      </p>
+    </section>
   );
 }
 

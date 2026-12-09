@@ -32,6 +32,7 @@ const entrySchema = z.object({
   settlementType: z.enum(["No", "Settlement", "Foreclosure"]).optional(),
   receiptLinks: z.array(z.string().trim().min(1).max(500)).max(10).default([]),
   remark: z.string().trim().max(300).default(""),
+  allowDuplicate: z.boolean().optional(),
   amansRemarks: z.string().trim().max(1000).optional(),
 });
 
@@ -123,7 +124,7 @@ export const saveCollection = createServerFn({ method: "POST" })
             .replace(/^['\u0060\u2018\u2019]+/, "")
             .trim()
             .toUpperCase();
-        const duplicate = recentRows.find((row) => {
+        const duplicate = data.allowDuplicate && session.role === "Executive" ? undefined : recentRows.find((row) => {
           if (normalizeLoan(row[1]) !== normalizeLoan(data.loanId)) return false;
           const existingAmount = Number(String(row[2] ?? "").replace(/,/g, ""));
           if (!Number.isFinite(existingAmount) || existingAmount !== data.amount) return false;
